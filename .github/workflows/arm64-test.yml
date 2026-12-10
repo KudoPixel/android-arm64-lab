@@ -2,6 +2,11 @@ name: Android ARM64 Validation
 
 on:
   workflow_dispatch:
+    inputs:
+      require_acceleration:
+        description: Fail if accelerated ARM64 Android cannot be tested
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -10,6 +15,7 @@ permissions:
 
 jobs:
   validate:
+    name: Probe and conditionally validate ARM64 Android
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
 
@@ -32,14 +38,31 @@ jobs:
           test "$(uname -m)" = "aarch64"
 
       - name: Inspect KVM
+        id: kvm
         run: |
+          available=false
           if [ -c /dev/kvm ]; then
             ls -l /dev/kvm
             sudo chown "$USER" /dev/kvm
+            if python3 - <<'PY'
+          import os
+          import fcntl
 
-            python3 -c 'import os, fcntl; fd = os.open("/dev/kvm", os.O_RDWR); version = fcntl.ioctl(fd, 0xAE00, 0); print("KVM API version:", version); os.close(fd); assert version == 12; print("KVM is accessible")'
-          else
-            echo "::warning::KVM device is unavailable"
+          with os.fdopen(os.open("/dev/kvm", os.O_RDWR), "rb", buffering=0) as kvm:
+              version = fcntl.ioctl(kvm.fileno(), 0xAE00, 0)
+              print("KVM API version:", version)
+              assert version == 12
+              vm = fcntl.ioctl(kvm.fileno(), 0xAE01, 0)
+              os.close(vm)
+              print("KVM_CREATE_VM succeeded")
+          PY
+            then
+              available=true
+            fi
+          fi
+          echo "available=$available" >> "$GITHUB_OUTPUT"
+          if [ "$available" != true ]; then
+            echo "::warning::Usable KVM is unavailable on this runner"
           fi
 
       - name: Install host dependencies
@@ -75,19 +98,33 @@ jobs:
             >> "$GITHUB_PATH"
 
       - name: Inspect SDK packages
+        id: sdk
         run: |
           sdkmanager --version
-          sdkmanager --list > "$RUNNER_TEMP/packages.txt"
-
-          grep -E 'emulator|android-35.*arm64-v8a' \
-            "$RUNNER_TEMP/packages.txt" || true
+          sdkmanager --list --channel=0 > "$RUNNER_TEMP/packages.txt"
+          cat "$RUNNER_TEMP/packages.txt" | grep -E 'emulator|android-35.*arm64-v8a' || true
+          emulator=false
+          image=false
+          if grep -Eq '^[[:space:]]*emulator[[:space:]]*\|' "$RUNNER_TEMP/packages.txt"; then
+            emulator=true
+          fi
+          if awk -F'|' -v wanted="$SYSTEM_IMAGE" '{gsub(/^[ \t]+|[ \t]+$/, "", $1); if ($1 == wanted) found=1} END {exit !found}' "$RUNNER_TEMP/packages.txt"; then
+            image=true
+          fi
+          echo "emulator=$emulator" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          if [ "$emulator" != true ]; then
+            echo "::warning::SDK does not offer an emulator package for this host"
+          fi
 
       - name: Accept SDK licenses
+        if: steps.kvm.outputs.available == 'true' && steps.sdk.outputs.emulator == 'true' && steps.sdk.outputs.image == 'true'
         run: |
           set +o pipefail
           yes | sdkmanager --licenses
 
       - name: Install and inspect emulator
+        if: steps.kvm.outputs.available == 'true' && steps.sdk.outputs.emulator == 'true' && steps.sdk.outputs.image == 'true'
         run: |
           sdkmanager --install "emulator"
 
@@ -105,10 +142,12 @@ jobs:
           "$EMULATOR" -accel-check
 
       - name: Install ARM64 system image
+        if: steps.kvm.outputs.available == 'true' && steps.sdk.outputs.emulator == 'true' && steps.sdk.outputs.image == 'true'
         run: |
           sdkmanager --install "$SYSTEM_IMAGE"
 
       - name: Create Android virtual device
+        if: steps.kvm.outputs.available == 'true' && steps.sdk.outputs.emulator == 'true' && steps.sdk.outputs.image == 'true'
         run: |
           echo no | avdmanager create avd \
             --name arm64-test \
@@ -116,6 +155,7 @@ jobs:
             --force
 
       - name: Boot Android with hardware acceleration
+        if: steps.kvm.outputs.available == 'true' && steps.sdk.outputs.emulator == 'true' && steps.sdk.outputs.image == 'true'
         run: |
           EMULATOR="$ANDROID_HOME/emulator/emulator"
 
@@ -142,6 +182,8 @@ jobs:
           '
 
       - name: Validate Android environment
+        id: android
+        if: steps.kvm.outputs.available == 'true' && steps.sdk.outputs.emulator == 'true' && steps.sdk.outputs.image == 'true'
         run: |
           adb devices -l
           adb shell uname -a
@@ -163,10 +205,36 @@ jobs:
           fi
 
       - name: Stop emulator
-        if: always()
+        if: always() && steps.kvm.outputs.available == 'true' && steps.sdk.outputs.emulator == 'true' && steps.sdk.outputs.image == 'true'
         run: |
           adb emu kill || true
 
           if [ -f "$RUNNER_TEMP/emulator.pid" ]; then
             kill "$(cat "$RUNNER_TEMP/emulator.pid")" || true
+          fi
+
+      - name: Report capability and validation result
+        if: always()
+        env:
+          KVM_AVAILABLE: ${{ steps.kvm.outputs.available }}
+          EMULATOR_AVAILABLE: ${{ steps.sdk.outputs.emulator }}
+          IMAGE_AVAILABLE: ${{ steps.sdk.outputs.image }}
+          VALIDATION: ${{ steps.android.outcome }}
+          REQUIRE_ACCELERATION: ${{ inputs.require_acceleration }}
+        run: |
+          {
+            echo '## ARM64 Android capability report'
+            echo
+            echo "| Capability | Result |"
+            echo "| --- | --- |"
+            echo "| KVM VM creation | ${KVM_AVAILABLE:-unknown} |"
+            echo "| SDK emulator package | ${EMULATOR_AVAILABLE:-unknown} |"
+            echo "| ARM64 Android system image | ${IMAGE_AVAILABLE:-unknown} |"
+            echo "| Accelerated Android boot and ABI validation | ${VALIDATION:-not run} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$VALIDATION" != success ]; then
+            echo "::warning::Accelerated ARM64 Android validation did not pass"
+            if [ "$REQUIRE_ACCELERATION" = true ]; then
+              exit 1
+            fi
           fi
