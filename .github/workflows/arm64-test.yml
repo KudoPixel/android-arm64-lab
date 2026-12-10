@@ -14,12 +14,15 @@ jobs:
     timeout-minutes: 30
 
     env:
-      ANDROID_HOME: ${{ runner.temp }}/android-sdk
-      ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
       SDK_TOOLS_VERSION: "15859902"
       SYSTEM_IMAGE: "system-images;android-35;default;arm64-v8a"
 
     steps:
+      - name: Configure SDK paths
+        run: |
+          echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
+
       - name: Inspect host architecture
         run: |
           uname -a
@@ -34,18 +37,7 @@ jobs:
             ls -l /dev/kvm
             sudo chown "$USER" /dev/kvm
 
-            python3 - <<'PY'
-          import os
-          import fcntl
-
-          fd = os.open("/dev/kvm", os.O_RDWR)
-          version = fcntl.ioctl(fd, 0xAE00, 0)
-          print("KVM API version:", version)
-          os.close(fd)
-
-          assert version == 12
-          print("KVM is accessible")
-          PY
+            python3 -c 'import os, fcntl; fd = os.open("/dev/kvm", os.O_RDWR); version = fcntl.ioctl(fd, 0xAE00, 0); print("KVM API version:", version); os.close(fd); assert version == 12; print("KVM is accessible")'
           else
             echo "::warning::KVM device is unavailable"
           fi
