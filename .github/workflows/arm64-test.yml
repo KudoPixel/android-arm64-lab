@@ -1,0 +1,180 @@
+name: Android ARM64 Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+
+    env:
+      ANDROID_HOME: ${{ runner.temp }}/android-sdk
+      ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+      SDK_TOOLS_VERSION: "15859902"
+      SYSTEM_IMAGE: "system-images;android-35;default;arm64-v8a"
+
+    steps:
+      - name: Inspect host architecture
+        run: |
+          uname -a
+          lscpu
+          free -h
+          df -h
+          test "$(uname -m)" = "aarch64"
+
+      - name: Inspect KVM
+        run: |
+          if [ -c /dev/kvm ]; then
+            ls -l /dev/kvm
+            sudo chown "$USER" /dev/kvm
+
+            python3 - <<'PY'
+          import os
+          import fcntl
+
+          fd = os.open("/dev/kvm", os.O_RDWR)
+          version = fcntl.ioctl(fd, 0xAE00, 0)
+          print("KVM API version:", version)
+          os.close(fd)
+
+          assert version == 12
+          print("KVM is accessible")
+          PY
+          else
+            echo "::warning::KVM device is unavailable"
+          fi
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            openjdk-21-jdk-headless \
+            curl unzip file adb \
+            libgl1 libnss3 libpulse0 \
+            libx11-6 libxcb1 libxkbcommon0
+
+          echo "JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")" \
+            >> "$GITHUB_ENV"
+
+      - name: Download Android SDK
+        run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+
+          curl -fL --retry 3 \
+            "https://dl.google.com/android/repository/commandlinetools-linux-${SDK_TOOLS_VERSION}_latest.zip" \
+            -o "$RUNNER_TEMP/sdk.zip"
+
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/sdk.zip" \
+            | sha256sum -c -
+
+          unzip -q "$RUNNER_TEMP/sdk.zip" \
+            -d "$RUNNER_TEMP/sdk-extract"
+
+          mv "$RUNNER_TEMP/sdk-extract/cmdline-tools" \
+            "$ANDROID_HOME/cmdline-tools/latest"
+
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" \
+            >> "$GITHUB_PATH"
+
+      - name: Inspect SDK packages
+        run: |
+          sdkmanager --version
+          sdkmanager --list > "$RUNNER_TEMP/packages.txt"
+
+          grep -E 'emulator|android-35.*arm64-v8a' \
+            "$RUNNER_TEMP/packages.txt" || true
+
+      - name: Accept SDK licenses
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses
+
+      - name: Install and inspect emulator
+        run: |
+          sdkmanager --install "emulator"
+
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+
+          file "$EMULATOR"
+          readelf -h "$EMULATOR"
+
+          if ! readelf -h "$EMULATOR" | grep -q AArch64; then
+            echo "::error::Emulator is not a native ARM64 executable"
+            exit 1
+          fi
+
+          "$EMULATOR" -version
+          "$EMULATOR" -accel-check
+
+      - name: Install ARM64 system image
+        run: |
+          sdkmanager --install "$SYSTEM_IMAGE"
+
+      - name: Create Android virtual device
+        run: |
+          echo no | avdmanager create avd \
+            --name arm64-test \
+            --package "$SYSTEM_IMAGE" \
+            --force
+
+      - name: Boot Android with hardware acceleration
+        run: |
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+
+          "$EMULATOR" \
+            -avd arm64-test \
+            -accel on \
+            -no-window \
+            -no-audio \
+            -no-boot-anim \
+            -no-snapshot \
+            -gpu swiftshader_indirect \
+            -memory 2048 \
+            -cores 2 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+
+          echo $! > "$RUNNER_TEMP/emulator.pid"
+
+          timeout 300 adb wait-for-device
+
+          timeout 300 bash -c '
+            until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do
+              sleep 5
+            done
+          '
+
+      - name: Validate Android environment
+        run: |
+          adb devices -l
+          adb shell uname -a
+          adb shell getprop ro.product.cpu.abi
+          adb shell getprop ro.product.cpu.abilist
+          adb shell getprop ro.build.version.release
+          adb shell getprop ro.build.version.sdk
+
+          ABI="$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+          test "$ABI" = "arm64-v8a"
+
+          echo "ARM64 Android validation passed"
+
+      - name: Print emulator logs
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/emulator.log" ]; then
+            tail -n 200 "$RUNNER_TEMP/emulator.log"
+          fi
+
+      - name: Stop emulator
+        if: always()
+        run: |
+          adb emu kill || true
+
+          if [ -f "$RUNNER_TEMP/emulator.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/emulator.pid")" || true
+          fi
