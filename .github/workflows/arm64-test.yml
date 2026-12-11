@@ -57,6 +57,18 @@ jobs:
           } | tee "$RUNNER_TEMP/diagnostics/host.log"
           test "$(uname -m)" = x86_64
 
+      - name: Install emulator host libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpulse0 libasound2t64 libnss3 libgl1 libegl1 libgl1-mesa-dri \
+            libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 \
+            libxcb-xinerama0 libxcb-xkb1 libxcomposite1 libxcursor1 \
+            libxi6 libxtst6 libxrandr2 libdbus-1-3 libpcre2-16-0 \
+            libdrm2 libgbm1 libvulkan1
+
       - name: Restore SDK command-line tools
         id: cli
         uses: actions/cache/restore@v4
@@ -115,8 +127,6 @@ jobs:
             sdkmanager --sdk_root="$ANDROID_HOME" --install --channel=0 \
               emulator platform-tools 'platforms;android-35' 'build-tools;35.0.0' "$SYSTEM_IMAGE"
           fi
-          emulator -version
-          adb version
           test -f "$ANDROID_HOME/system-images/android-35/default/arm64-v8a/system.img"
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
 
@@ -131,6 +141,13 @@ jobs:
             ~/lab-sdk/build-tools/35.0.0
             ~/lab-sdk/system-images/android-35/default/arm64-v8a
           key: ${{ steps.sdk.outputs.cache-primary-key }}
+
+      - name: Verify emulator and platform tools
+        run: |
+          emulator -version 2>&1 | tee "$RUNNER_TEMP/diagnostics/emulator-version.log"
+          adb version
+          test -x "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-aarch64" ||
+            test -x "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-aarch64-headless"
 
       - name: Restore test APK
         id: apk
