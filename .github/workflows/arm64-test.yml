@@ -12,62 +12,38 @@ concurrency:
   group: android-arm64-lab-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  SDK_TOOLS_VERSION: "15859902"
+  SDK_TOOLS_SHA256: "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
+  SYSTEM_IMAGE: "system-images;android-35;default;arm64-v8a"
+
 jobs:
-  validate:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 25
     env:
-      SDK_TOOLS_VERSION: "15859902"
-      SDK_TOOLS_SHA256: "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
-      SYSTEM_IMAGE: "system-images;android-35;default;arm64-v8a"
       GRADLE_VERSION: "8.11.1"
-      ANDROID_I_WANT_MY_TCG: "yes"
-      ANDROID_SERIAL: emulator-5554
-      LUMINA_RELEASE: https://github.com/KudoPixel/lumina-packages-v2/releases/download/aarch64
-      LUMINA_SIGNING_FINGERPRINT: ${{ vars.LUMINA_SIGNING_FINGERPRINT }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure isolated SDK and logs
+      - name: Configure build SDK
         run: |
           sdk="$HOME/lab-sdk"
-          mkdir -p "$sdk" "$RUNNER_TEMP/avd" "$RUNNER_TEMP/diagnostics"
+          mkdir -p "$sdk" "$RUNNER_TEMP/diagnostics"
           {
             echo "ANDROID_HOME=$sdk"
             echo "ANDROID_SDK_ROOT=$sdk"
-            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
             echo "JAVA_HOME=$JAVA_HOME_17_X64"
             echo "GRADLE_USER_HOME=$HOME/lab-gradle"
           } >> "$GITHUB_ENV"
           {
             echo "$sdk/cmdline-tools/latest/bin"
-            echo "$sdk/platform-tools"
-            echo "$sdk/emulator"
             echo "$HOME/lab-gradle-dist/gradle-$GRADLE_VERSION/bin"
             echo "$JAVA_HOME_17_X64/bin"
           } >> "$GITHUB_PATH"
-          {
-            uname -a
-            lscpu
-            free -h
-            df -h
-          } | tee "$RUNNER_TEMP/diagnostics/host.log"
-          test "$(uname -m)" = x86_64
-
-      - name: Install emulator host libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libpulse0 libasound2t64 libnss3 libgl1 libegl1 libgl1-mesa-dri \
-            libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
-            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
-            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 \
-            libxcb-xinerama0 libxcb-xkb1 libxcomposite1 libxcursor1 \
-            libxi6 libxtst6 libxrandr2 libdbus-1-3 libpcre2-16-0 \
-            libdrm2 libgbm1 libvulkan1
 
       - name: Restore SDK command-line tools
         id: cli
@@ -94,67 +70,49 @@ jobs:
           path: ~/lab-sdk/cmdline-tools/latest
           key: ${{ steps.cli.outputs.cache-primary-key }}
 
-      - name: Resolve SDK package revisions
+      - name: Resolve build SDK revisions
         id: sdk-index
         run: |
-          sdkmanager --sdk_root="$ANDROID_HOME" --list --channel=0 \
-            > "$RUNNER_TEMP/diagnostics/sdk-packages.log" 2>&1
+          sdkmanager --sdk_root="$ANDROID_HOME" --list --channel=0 > "$RUNNER_TEMP/diagnostics/sdk-packages.log" 2>&1
           python3 scripts/sdk-key.py "$RUNNER_TEMP/diagnostics/sdk-packages.log" \
-            emulator platform-tools platforms\;android-35 build-tools\;35.0.0 "$SYSTEM_IMAGE" \
-            | tee "$RUNNER_TEMP/diagnostics/sdk-revisions.txt"
+            'platforms;android-35' 'build-tools;35.0.0' | tee "$RUNNER_TEMP/diagnostics/sdk-revisions.txt"
           echo "digest=$(sha256sum "$RUNNER_TEMP/diagnostics/sdk-revisions.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore Android SDK packages
+      - name: Restore build SDK
         id: sdk
         uses: actions/cache/restore@v4
         with:
           path: |
-            ~/lab-sdk/emulator
-            ~/lab-sdk/platform-tools
             ~/lab-sdk/platforms/android-35
             ~/lab-sdk/build-tools/35.0.0
-            ~/lab-sdk/system-images/android-35/default/arm64-v8a
-          key: sdk-packages-linux-x64-v1-${{ steps.sdk-index.outputs.digest }}
+          key: sdk-build-linux-x64-v1-${{ steps.sdk-index.outputs.digest }}
 
-      - name: Install official emulator, system image and build tools
+      - name: Install build SDK
         run: |
           set +o pipefail
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses > "$RUNNER_TEMP/diagnostics/sdk-licenses.log"
-          license_status=$?
           set -o pipefail
-          test "$license_status" -eq 0
           if [ "${{ steps.sdk.outputs.cache-hit }}" != true ]; then
-            sdkmanager --sdk_root="$ANDROID_HOME" --install --channel=0 \
-              emulator platform-tools 'platforms;android-35' 'build-tools;35.0.0' "$SYSTEM_IMAGE"
+            sdkmanager --sdk_root="$ANDROID_HOME" --install 'platforms;android-35' 'build-tools;35.0.0'
           fi
-          test -f "$ANDROID_HOME/system-images/android-35/default/arm64-v8a/system.img"
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
 
-      - name: Save Android SDK packages
+      - name: Save build SDK
         if: steps.sdk.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
-            ~/lab-sdk/emulator
-            ~/lab-sdk/platform-tools
             ~/lab-sdk/platforms/android-35
             ~/lab-sdk/build-tools/35.0.0
-            ~/lab-sdk/system-images/android-35/default/arm64-v8a
           key: ${{ steps.sdk.outputs.cache-primary-key }}
-
-      - name: Verify emulator and platform tools
-        run: |
-          emulator -version 2>&1 | tee "$RUNNER_TEMP/diagnostics/emulator-version.log"
-          adb version
-          test -x "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-aarch64" ||
-            test -x "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-aarch64-headless"
 
       - name: Restore test APK
         id: apk
         uses: actions/cache/restore@v4
         with:
           path: app/build/outputs/apk/debug/app-debug.apk
-          key: lab-apk-x64-jdk17-${{ steps.sdk-index.outputs.digest }}-${{ hashFiles('app/build.gradle', 'app/src/**', 'settings.gradle', 'build.gradle', 'gradle.properties') }}
+          key: lab-apk-x64-jdk17-${{ env.GRADLE_VERSION }}-${{ steps.sdk-index.outputs.digest }}-${{ hashFiles('app/build.gradle', 'app/src/**', 'settings.gradle', 'build.gradle', 'gradle.properties') }}
 
       - name: Restore Gradle distribution and dependencies
         if: steps.apk.outputs.cache-hit != 'true'
@@ -205,6 +163,193 @@ jobs:
         with:
           path: app/build/outputs/apk/debug/app-debug.apk
           key: ${{ steps.apk.outputs.cache-primary-key }}
+
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumina-test-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumina-build-logs
+          path: ${{ runner.temp }}/diagnostics/
+          if-no-files-found: warn
+
+  validate:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      EMULATOR_RELEASE: v2.12.0-19097-g85fa07f04ef
+      EMULATOR_ASSET: sdk-repo-linux_aarch64-emulator-standalone-0.zip
+      EMULATOR_SHA256: 67ce4f576687b067d9b36668405b86b9749745d67d31037616aac12c49c63a65
+      ANDROID_I_WANT_MY_TCG: "yes"
+      ANDROID_SERIAL: emulator-5554
+      LUMINA_RELEASE: https://github.com/KudoPixel/lumina-packages-v2/releases/download/aarch64
+      LUMINA_SIGNING_FINGERPRINT: ${{ vars.LUMINA_SIGNING_FINGERPRINT }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download test APK
+        uses: actions/download-artifact@v4
+        with:
+          name: lumina-test-apk
+          path: app/build/outputs/apk/debug
+
+      - name: Configure native ARM64 SDK
+        run: |
+          sdk="$HOME/lab-sdk"
+          mkdir -p "$sdk" "$RUNNER_TEMP/avd" "$RUNNER_TEMP/diagnostics"
+          {
+            echo "ANDROID_HOME=$sdk"
+            echo "ANDROID_SDK_ROOT=$sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$sdk/cmdline-tools/latest/bin"
+            echo "$sdk/platform-tools"
+            echo "$sdk/emulator"
+          } >> "$GITHUB_PATH"
+          {
+            uname -a
+            lscpu
+            free -h
+            df -h
+            ls -l /dev/kvm || true
+          } | tee "$RUNNER_TEMP/diagnostics/host.log"
+          test "$(uname -m)" = aarch64
+
+      - name: Install emulator host libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpulse0 libasound2t64 libnss3 libgl1 libegl1 libgl1-mesa-dri \
+            libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 \
+            libxcb-xinerama0 libxcb-xkb1 libxcomposite1 libxcursor1 \
+            libxi6 libxtst6 libxrandr2 libdbus-1-3 libpcre2-16-0 \
+            libdrm2 libgbm1 libvulkan1 adb openjdk-21-jdk-headless curl unzip file binutils
+
+          echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64" >> "$GITHUB_ENV"
+
+      - name: Register native ADB
+        run: |
+          mkdir -p "$ANDROID_HOME/platform-tools"
+          ln -sfn /usr/bin/adb "$ANDROID_HOME/platform-tools/adb"
+          "$ANDROID_HOME/platform-tools/adb" version
+
+      - name: Restore SDK command-line tools
+        id: cli
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/lab-sdk/cmdline-tools/latest
+          key: sdk-cli-linux-arm64-${{ env.SDK_TOOLS_VERSION }}-${{ env.SDK_TOOLS_SHA256 }}
+
+      - name: Download official SDK command-line tools
+        if: steps.cli.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --location --retry 3 \
+            "https://dl.google.com/android/repository/commandlinetools-linux-$SDK_TOOLS_VERSION"_latest.zip \
+            -o "$RUNNER_TEMP/sdk.zip"
+          echo "$SDK_TOOLS_SHA256  $RUNNER_TEMP/sdk.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdk-extract"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          mv "$RUNNER_TEMP/sdk-extract/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+
+      - name: Save SDK command-line tools
+        if: steps.cli.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/lab-sdk/cmdline-tools/latest
+          key: ${{ steps.cli.outputs.cache-primary-key }}
+
+      - name: Restore native ARM64 emulator
+        id: emulator-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/lab-sdk/emulator
+          key: emulator-linux-arm64-v1-${{ env.EMULATOR_SHA256 }}
+
+      - name: Install native ARM64 emulator
+        if: steps.emulator-cache.outputs.cache-hit != 'true'
+        run: |
+          url="https://github.com/Changqing-JING/android-emulator-aarch64-linux/releases/download/$EMULATOR_RELEASE/$EMULATOR_ASSET"
+          curl -fL --retry 3 "$url" -o "$RUNNER_TEMP/emulator.zip"
+          echo "$EMULATOR_SHA256  $RUNNER_TEMP/emulator.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/emulator.zip" -d "$RUNNER_TEMP/emulator-extract"
+          launcher="$(find "$RUNNER_TEMP/emulator-extract" -type f -name emulator -print -quit)"
+          test -n "$launcher"
+          mkdir -p "$ANDROID_HOME/emulator"
+          cp -a "$(dirname "$launcher")/." "$ANDROID_HOME/emulator/"
+          cat > "$ANDROID_HOME/emulator/package.xml" <<'XML'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <repo:repository xmlns:repo="http://schemas.android.com/repository/android/common/02"
+                           xmlns:generic="http://schemas.android.com/repository/android/generic/02"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+            <localPackage path="emulator" obsolete="false">
+              <type-details xsi:type="generic:genericDetailsType"/>
+              <revision><major>35</major><minor>6</minor><micro>3</micro></revision>
+              <display-name>Android Emulator</display-name>
+            </localPackage>
+          </repo:repository>
+          XML
+          printf 'Pkg.Desc=Android Emulator\nPkg.Revision=35.6.3\nPkg.Path=emulator\n' > "$ANDROID_HOME/emulator/source.properties"
+          rm -rf "$RUNNER_TEMP/emulator-extract" "$RUNNER_TEMP/emulator.zip"
+
+      - name: Verify native emulator
+        run: |
+          readelf -h "$ANDROID_HOME/emulator/emulator" | tee "$RUNNER_TEMP/diagnostics/emulator-elf.log"
+          grep -q AArch64 "$RUNNER_TEMP/diagnostics/emulator-elf.log"
+          sdkmanager --sdk_root="$ANDROID_HOME" --list_installed 2>&1 | tee "$RUNNER_TEMP/diagnostics/sdk-installed.log"
+          grep -Eq '^[[:space:]]*emulator[[:space:]]*\|[[:space:]]*35\.6\.3[[:space:]]*\|' "$RUNNER_TEMP/diagnostics/sdk-installed.log"
+          emulator -version 2>&1 | tee "$RUNNER_TEMP/diagnostics/emulator-version.log"
+
+      - name: Save native emulator
+        if: steps.emulator-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/lab-sdk/emulator
+          key: ${{ steps.emulator-cache.outputs.cache-primary-key }}
+
+      - name: Resolve system image revision
+        id: image-index
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --list --channel=0 > "$RUNNER_TEMP/diagnostics/sdk-packages.log" 2>&1
+          python3 scripts/sdk-key.py "$RUNNER_TEMP/diagnostics/sdk-packages.log" "$SYSTEM_IMAGE" \
+            | tee "$RUNNER_TEMP/diagnostics/sdk-revisions.txt"
+          echo "digest=$(sha256sum "$RUNNER_TEMP/diagnostics/sdk-revisions.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ARM64 system image
+        id: image
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/lab-sdk/system-images/android-35/default/arm64-v8a
+          key: android-image-arm64-v1-${{ steps.image-index.outputs.digest }}
+
+      - name: Install ARM64 system image
+        run: |
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses > "$RUNNER_TEMP/diagnostics/sdk-licenses.log"
+          set -o pipefail
+          if [ "${{ steps.image.outputs.cache-hit }}" != true ]; then
+            sdkmanager --sdk_root="$ANDROID_HOME" --install "$SYSTEM_IMAGE"
+          fi
+          test -f "$ANDROID_HOME/system-images/android-35/default/arm64-v8a/system.img"
+
+      - name: Save ARM64 system image
+        if: steps.image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/lab-sdk/system-images/android-35/default/arm64-v8a
+          key: ${{ steps.image.outputs.cache-primary-key }}
 
       - name: Verify published Lumina bootstrap
         id: bootstrap

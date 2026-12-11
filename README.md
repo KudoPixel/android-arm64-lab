@@ -1,6 +1,6 @@
 # Lumina Android Lab
 
-Integration tests for the signed Lumina AArch64 package repository in a full Android ARM64 guest, using the official Android Emulator on a GitHub-hosted x86-64 Linux runner.
+Integration tests for the signed Lumina AArch64 package repository in a full Android ARM64 guest, with APK compilation on a GitHub-hosted x86-64 Linux runner and guest execution on a native ARM64 runner. The guest uses a SHA-256-pinned community build of Android Emulator 35.6.3 with TCG, an emulated GICv3, and a software CPU model.
 
 ## Validation
 
@@ -12,4 +12,4 @@ The workflow preserves SELinux enforcement and verifies both the guest ABI and k
 
 ## Caching
 
-SDK command-line tools are keyed by their archive digest. SDK packages are keyed by the resolved repository revisions. Gradle dependencies and the test APK are cached separately, with the APK keyed by source and toolchain inputs. Mutable package indexes, bootstrap contents and guest application state are fetched or created anew for each run.
+SDK command-line tools are keyed by their archive digest. Build SDK packages and the ARM64 system image are keyed by their resolved repository revisions; the native emulator is keyed by its archive digest. Gradle dependencies and the test APK are cached separately, with the APK keyed by source and toolchain inputs. Mutable package indexes, bootstrap contents and guest application state are fetched or created anew for each run.
