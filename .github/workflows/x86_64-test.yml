@@ -180,7 +180,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk \
             | tee "$RUNNER_TEMP/diagnostics/apk.log"
-          grep -E "^native-code:.*\x27x86_64\x27" "$RUNNER_TEMP/diagnostics/apk.log"
+          grep -E "^native-code:.*'x86_64'" "$RUNNER_TEMP/diagnostics/apk.log"
 
       - name: Save Gradle cache
         if: steps.apk.outputs.cache-hit != 'true' && steps.gradle.outputs.cache-hit != 'true'
@@ -244,7 +244,7 @@ jobs:
         run: |
           emulator -version 2>&1 | tee "$RUNNER_TEMP/diagnostics/emulator-version.log"
           emulator -accel-check 2>&1 | tee "$RUNNER_TEMP/diagnostics/kvm.log"
-          grep -qi 'KVM.*usable' "$RUNNER_TEMP/diagnostics/kvm.log"
+          grep -Eiq 'KVM.*installed and usable' "$RUNNER_TEMP/diagnostics/kvm.log"
           adb version
 
       - name: Verify published Lumina bootstrap
