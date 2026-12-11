@@ -4,11 +4,10 @@ set -euo pipefail
 log="$RUNNER_TEMP/diagnostics/emulator.log"
 adb start-server
 started="$(date +%s)"
-emulator -avd lumina-arm64 -port 5554 -accel off \
+emulator -avd lumina-x86_64 -port 5554 -accel on \
   -no-window -no-audio -no-boot-anim -no-snapshot \
-  -gpu swiftshader_indirect -feature -Vulkan -memory 3072 -cores 1 \
+  -gpu swiftshader -memory 3072 -cores 2 \
   -show-kernel -verbose \
-  -qemu -machine gic-version=3 -cpu cortex-a57 -no-reboot \
   > "$log" 2>&1 </dev/null &
 pid=$!
 echo "$pid" > "$RUNNER_TEMP/emulator.pid"
@@ -19,7 +18,7 @@ fail_boot() {
   exit 1
 }
 
-deadline=$((SECONDS + 2520))
+deadline=$((SECONDS + 540))
 ready=false
 while (( SECONDS < deadline )); do
   if grep -Eq 'Kernel panic - not syncing|Internal error: Oops:|Unable to handle kernel paging request' "$log"; then
@@ -27,7 +26,7 @@ while (( SECONDS < deadline )); do
       > "$RUNNER_TEMP/diagnostics/kernel-crash.log" || true
     fail_boot "Guest kernel crashed"
   fi
-  if grep -Eq 'gic-version=host requires KVM|FATAL[[:space:]]*\|' "$log"; then
+  if grep -Eq 'FATAL[[:space:]]*\|' "$log"; then
     fail_boot "Emulator reported a fatal startup error"
   fi
   boots="$(grep -cE 'Linux version [0-9]+\.[0-9]+' "$log" || true)"
@@ -60,7 +59,7 @@ done
   adb shell cat /proc/cpuinfo
 } | tee "$RUNNER_TEMP/diagnostics/android.log"
 
-[[ "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" == arm64-v8a ]]
-[[ "$(adb shell uname -m | tr -d '\r')" == aarch64 ]]
+[[ "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
+[[ "$(adb shell uname -m | tr -d '\r')" == x86_64 ]]
 [[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == 34 ]]
 [[ "$(adb shell getenforce | tr -d '\r')" == Enforcing ]]

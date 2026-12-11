@@ -24,7 +24,7 @@ import javax.net.ssl.HttpsURLConnection;
 public final class SmokeInstrumentation extends Instrumentation {
     private static final String TAG = "LuminaSmoke";
     private static final String RELEASE =
-            "https://github.com/KudoPixel/lumina-packages-v2/releases/download/aarch64/";
+            "https://github.com/KudoPixel/lumina-packages-v2/releases/download/";
     private Bundle arguments;
     private PrintWriter log;
     private Path root;
@@ -52,9 +52,15 @@ public final class SmokeInstrumentation extends Instrumentation {
             home = Files.createDirectory(root.resolve("smoke-home"));
             line("uid=" + Process.myUid() + " targetSdk=" + context.getApplicationInfo().targetSdkVersion);
             if (Process.myUid() < 10000) throw new IOException("Expected ordinary app UID");
+            String arch = Os.uname().machine;
+            if (!Process.is64Bit() || !(arch.equals("x86_64") || arch.equals("aarch64")))
+                throw new IOException("Unsupported process architecture: " + arch);
+            if (!arch.equals(arguments.getString("bootstrapArch", "")))
+                throw new IOException("Bootstrap architecture does not match guest: " + arch);
+            line("architecture=" + arch);
             line("installation root=" + root);
             Path archive = work.resolve("lumina-bootstrap.tar.zst");
-            download(archive, arguments.getString("bootstrapSha256", ""));
+            download(archive, arch, arguments.getString("bootstrapSha256", ""));
             extract(archive);
             Files.delete(archive);
             must(run("pacman-version", 120, bin("pacman"), "--version"), "Pacman startup");
@@ -132,10 +138,10 @@ public final class SmokeInstrumentation extends Instrumentation {
         Files.write(work.resolve(name), contents.getBytes(StandardCharsets.UTF_8));
     }
 
-    private void download(Path output, String expected) throws Exception {
+    private void download(Path output, String arch, String expected) throws Exception {
         if (!expected.matches("[a-fA-F0-9]{64}")) throw new IOException("Missing verified bootstrap digest");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(RELEASE + "lumina-bootstrap.tar.zst").openConnection();
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(RELEASE + arch + "/lumina-bootstrap.tar.zst").openConnection();
         connection.setConnectTimeout(30000);
         connection.setReadTimeout(120000);
         line("Downloading signed bootstrap from Lumina release");
