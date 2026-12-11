@@ -84,11 +84,11 @@ jobs:
           readelf -h "$emulator" | tee "$RUNNER_TEMP/diagnostics/emulator-elf.log"
           grep -q AArch64 "$RUNNER_TEMP/diagnostics/emulator-elf.log"
           find "$ANDROID_HOME/emulator/qemu" -name 'qemu-system-aarch64*' -exec file {} \;
-          if [ ! -f "$ANDROID_HOME/emulator/package.xml" ]; then
-            cat > "$ANDROID_HOME/emulator/package.xml" <<'XML'
-          <?xml version="1.0" encoding="UTF-8"?>
+          # Register the standalone archive using the current SDK repository schema.
+          cat > "$ANDROID_HOME/emulator/package.xml" <<'XML'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
           <repo:repository xmlns:repo="http://schemas.android.com/repository/android/common/02"
-                           xmlns:generic="http://schemas.android.com/repository/android/generic/01"
+                           xmlns:generic="http://schemas.android.com/repository/android/generic/02"
                            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
             <localPackage path="emulator" obsolete="false">
               <type-details xsi:type="generic:genericDetailsType"/>
@@ -97,14 +97,18 @@ jobs:
             </localPackage>
           </repo:repository>
           XML
-          fi
-          if [ ! -f "$ANDROID_HOME/emulator/source.properties" ]; then
-            printf 'Pkg.Desc=Android Emulator\nPkg.Revision=35.6.3\nPkg.Path=emulator\n' \
-              > "$ANDROID_HOME/emulator/source.properties"
-          fi
+          printf 'Pkg.Desc=Android Emulator\nPkg.Revision=35.6.3\nPkg.Path=emulator\n' \
+            > "$ANDROID_HOME/emulator/source.properties"
+          cp "$ANDROID_HOME/emulator/package.xml" "$RUNNER_TEMP/diagnostics/emulator-package.xml"
 
       - name: Inspect SDK and install ARM64 system image
         run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --list_installed \
+            2>&1 | tee "$RUNNER_TEMP/diagnostics/sdk-installed.log"
+          if ! grep -Eq '^[[:space:]]*emulator[[:space:]]*\|[[:space:]]*35\.6\.3[[:space:]]*\|' "$RUNNER_TEMP/diagnostics/sdk-installed.log"; then
+            echo "::error::SDK Manager did not register the installed ARM64 emulator"
+            exit 1
+          fi
           sdkmanager --sdk_root="$ANDROID_HOME" --list --channel=0 \
             > "$RUNNER_TEMP/diagnostics/sdk-packages.log" 2>&1
           grep -E 'emulator|android-35.*arm64-v8a' "$RUNNER_TEMP/diagnostics/sdk-packages.log" || true
