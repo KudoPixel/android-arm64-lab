@@ -8,208 +8,240 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-arm64-lab-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
-    name: Boot Android ARM64 with TCG
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     env:
       SDK_TOOLS_VERSION: "15859902"
-      EMULATOR_RELEASE: v2.12.0-19097-g85fa07f04ef
-      EMULATOR_ASSET: sdk-repo-linux_aarch64-emulator-standalone-0.zip
-      EMULATOR_SHA256: 67ce4f576687b067d9b36668405b86b9749745d67d31037616aac12c49c63a65
+      SDK_TOOLS_SHA256: "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
       SYSTEM_IMAGE: "system-images;android-35;default;arm64-v8a"
+      GRADLE_VERSION: "8.11.1"
       ANDROID_I_WANT_MY_TCG: "yes"
       ANDROID_SERIAL: emulator-5554
-
+      LUMINA_RELEASE: https://github.com/KudoPixel/lumina-packages-v2/releases/download/aarch64
+      LUMINA_SIGNING_FINGERPRINT: ${{ vars.LUMINA_SIGNING_FINGERPRINT }}
     defaults:
       run:
         shell: bash
-
     steps:
-      - name: Configure SDK and diagnostics
+      - uses: actions/checkout@v4
+
+      - name: Configure isolated SDK and logs
         run: |
-          echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/diagnostics" "$RUNNER_TEMP/avd"
+          sdk="$HOME/lab-sdk"
+          mkdir -p "$sdk" "$RUNNER_TEMP/avd" "$RUNNER_TEMP/diagnostics"
+          {
+            echo "ANDROID_HOME=$sdk"
+            echo "ANDROID_SDK_ROOT=$sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+            echo "JAVA_HOME=$JAVA_HOME_17_X64"
+            echo "GRADLE_USER_HOME=$HOME/lab-gradle"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$sdk/cmdline-tools/latest/bin"
+            echo "$sdk/platform-tools"
+            echo "$sdk/emulator"
+            echo "$HOME/lab-gradle-dist/gradle-$GRADLE_VERSION/bin"
+            echo "$JAVA_HOME_17_X64/bin"
+          } >> "$GITHUB_PATH"
           {
             uname -a
             lscpu
             free -h
             df -h
-            ls -l /dev/kvm || true
           } | tee "$RUNNER_TEMP/diagnostics/host.log"
-          test "$(uname -m)" = aarch64
+          test "$(uname -m)" = x86_64
 
-      - name: Install native host dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            openjdk-21-jdk-headless curl unzip file binutils adb \
-            libgl1 libegl1 libgl1-mesa-dri libnss3 libpulse0 \
-            libx11-6 libxcb1 libxkbcommon0 libpcre2-16-0 \
-            libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 \
-            libasound2t64 libdbus-1-3
-          echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64" >> "$GITHUB_ENV"
-          /usr/bin/adb version
+      - name: Restore SDK command-line tools
+        id: cli
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/lab-sdk/cmdline-tools/latest
+          key: sdk-cli-linux-x64-${{ env.SDK_TOOLS_VERSION }}-${{ env.SDK_TOOLS_SHA256 }}
 
-      - name: Configure native platform tools
+      - name: Download official SDK command-line tools
+        if: steps.cli.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$ANDROID_HOME/platform-tools"
-          ln -sfn /usr/bin/adb "$ANDROID_HOME/platform-tools/adb"
-          test -x "$ANDROID_HOME/platform-tools/adb"
-          "$ANDROID_HOME/platform-tools/adb" version
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Download Android SDK command-line tools
-        run: |
-          mkdir -p "$ANDROID_HOME/cmdline-tools"
-          curl -fL --retry 3 \
+          curl --fail --location --retry 3 \
             "https://dl.google.com/android/repository/commandlinetools-linux-$SDK_TOOLS_VERSION"_latest.zip \
             -o "$RUNNER_TEMP/sdk.zip"
-          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/sdk.zip" \
-            | sha256sum -c -
+          echo "$SDK_TOOLS_SHA256  $RUNNER_TEMP/sdk.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdk-extract"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
           mv "$RUNNER_TEMP/sdk-extract/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
-      - name: Download pinned Linux ARM64 emulator
-        run: |
-          url="https://github.com/Changqing-JING/android-emulator-aarch64-linux/releases/download/$EMULATOR_RELEASE/$EMULATOR_ASSET"
-          curl -fL --retry 3 "$url" -o "$RUNNER_TEMP/emulator.zip"
-          echo "$EMULATOR_SHA256  $RUNNER_TEMP/emulator.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/emulator.zip" -d "$RUNNER_TEMP/emulator-extract"
-          launcher="$(find "$RUNNER_TEMP/emulator-extract" -type f -name emulator -print -quit)"
-          test -n "$launcher"
-          mkdir -p "$ANDROID_HOME/emulator"
-          cp -a "$(dirname "$launcher")/." "$ANDROID_HOME/emulator/"
-          rm -rf "$RUNNER_TEMP/emulator-extract" "$RUNNER_TEMP/emulator.zip"
-          emulator="$ANDROID_HOME/emulator/emulator"
-          test -x "$emulator"
-          file "$emulator"
-          readelf -h "$emulator" | tee "$RUNNER_TEMP/diagnostics/emulator-elf.log"
-          grep -q AArch64 "$RUNNER_TEMP/diagnostics/emulator-elf.log"
-          find "$ANDROID_HOME/emulator/qemu" -name 'qemu-system-aarch64*' -exec file {} \;
-          # Register the standalone archive using the current SDK repository schema.
-          cat > "$ANDROID_HOME/emulator/package.xml" <<'XML'
-          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-          <repo:repository xmlns:repo="http://schemas.android.com/repository/android/common/02"
-                           xmlns:generic="http://schemas.android.com/repository/android/generic/02"
-                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-            <localPackage path="emulator" obsolete="false">
-              <type-details xsi:type="generic:genericDetailsType"/>
-              <revision><major>35</major><minor>6</minor><micro>3</micro></revision>
-              <display-name>Android Emulator</display-name>
-            </localPackage>
-          </repo:repository>
-          XML
-          printf 'Pkg.Desc=Android Emulator\nPkg.Revision=35.6.3\nPkg.Path=emulator\n' \
-            > "$ANDROID_HOME/emulator/source.properties"
-          cp "$ANDROID_HOME/emulator/package.xml" "$RUNNER_TEMP/diagnostics/emulator-package.xml"
+      - name: Save SDK command-line tools
+        if: steps.cli.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/lab-sdk/cmdline-tools/latest
+          key: ${{ steps.cli.outputs.cache-primary-key }}
 
-      - name: Inspect SDK and install ARM64 system image
+      - name: Resolve SDK package revisions
+        id: sdk-index
         run: |
-          sdkmanager --sdk_root="$ANDROID_HOME" --list_installed \
-            2>&1 | tee "$RUNNER_TEMP/diagnostics/sdk-installed.log"
-          if ! grep -Eq '^[[:space:]]*emulator[[:space:]]*\|[[:space:]]*35\.6\.3[[:space:]]*\|' "$RUNNER_TEMP/diagnostics/sdk-installed.log"; then
-            echo "::error::SDK Manager did not register the installed ARM64 emulator"
-            exit 1
-          fi
           sdkmanager --sdk_root="$ANDROID_HOME" --list --channel=0 \
             > "$RUNNER_TEMP/diagnostics/sdk-packages.log" 2>&1
-          grep -E 'emulator|android-35.*arm64-v8a' "$RUNNER_TEMP/diagnostics/sdk-packages.log" || true
+          python3 scripts/sdk-key.py "$RUNNER_TEMP/diagnostics/sdk-packages.log" \
+            emulator platform-tools platforms\;android-35 build-tools\;35.0.0 "$SYSTEM_IMAGE" \
+            | tee "$RUNNER_TEMP/diagnostics/sdk-revisions.txt"
+          echo "digest=$(sha256sum "$RUNNER_TEMP/diagnostics/sdk-revisions.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Android SDK packages
+        id: sdk
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/lab-sdk/emulator
+            ~/lab-sdk/platform-tools
+            ~/lab-sdk/platforms/android-35
+            ~/lab-sdk/build-tools/35.0.0
+            ~/lab-sdk/system-images/android-35/default/arm64-v8a
+          key: sdk-packages-linux-x64-v1-${{ steps.sdk-index.outputs.digest }}
+
+      - name: Install official emulator, system image and build tools
+        run: |
           set +o pipefail
-          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses > "$RUNNER_TEMP/diagnostics/sdk-licenses.log"
+          license_status=$?
           set -o pipefail
-          sdkmanager --sdk_root="$ANDROID_HOME" --install "$SYSTEM_IMAGE"
+          test "$license_status" -eq 0
+          if [ "${{ steps.sdk.outputs.cache-hit }}" != true ]; then
+            sdkmanager --sdk_root="$ANDROID_HOME" --install --channel=0 \
+              emulator platform-tools 'platforms;android-35' 'build-tools;35.0.0' "$SYSTEM_IMAGE"
+          fi
+          emulator -version
+          adb version
           test -f "$ANDROID_HOME/system-images/android-35/default/arm64-v8a/system.img"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
 
-      - name: Create Android virtual device
+      - name: Save Android SDK packages
+        if: steps.sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/lab-sdk/emulator
+            ~/lab-sdk/platform-tools
+            ~/lab-sdk/platforms/android-35
+            ~/lab-sdk/build-tools/35.0.0
+            ~/lab-sdk/system-images/android-35/default/arm64-v8a
+          key: ${{ steps.sdk.outputs.cache-primary-key }}
+
+      - name: Restore test APK
+        id: apk
+        uses: actions/cache/restore@v4
+        with:
+          path: app/build/outputs/apk/debug/app-debug.apk
+          key: lab-apk-x64-jdk17-${{ steps.sdk-index.outputs.digest }}-${{ hashFiles('app/build.gradle', 'app/src/**', 'settings.gradle', 'build.gradle', 'gradle.properties') }}
+
+      - name: Restore Gradle distribution and dependencies
+        if: steps.apk.outputs.cache-hit != 'true'
+        id: gradle
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/lab-gradle-dist
+            ~/lab-gradle/caches/modules-2
+            ~/lab-gradle/caches/transforms-*
+          key: lab-gradle-linux-x64-${{ env.GRADLE_VERSION }}-${{ hashFiles('**/*.gradle', 'gradle.properties') }}
+          restore-keys: |
+            lab-gradle-linux-x64-${{ env.GRADLE_VERSION }}-
+
+      - name: Build instrumentation APK
+        if: steps.apk.outputs.cache-hit != 'true'
         run: |
-          echo no | avdmanager create avd \
-            --name arm64-test \
-            --package "$SYSTEM_IMAGE" \
-            --force
+          if [ ! -x "$HOME/lab-gradle-dist/gradle-$GRADLE_VERSION/bin/gradle" ]; then
+            url="https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"
+            curl -fsSL --retry 3 "$url.sha256" -o "$RUNNER_TEMP/gradle.sha256"
+            curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/gradle.zip"
+            echo "$(cat "$RUNNER_TEMP/gradle.sha256")  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+            mkdir -p "$HOME/lab-gradle-dist"
+            unzip -q "$RUNNER_TEMP/gradle.zip" -d "$HOME/lab-gradle-dist"
+          fi
+          gradle --no-daemon :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/diagnostics/build.log"
 
-      - name: Boot Android without KVM
-        timeout-minutes: 30
+      - name: Verify test APK
         run: |
-          test -x "$ANDROID_HOME/platform-tools/adb"
-          test -f "$ANDROID_HOME/system-images/android-35/default/arm64-v8a/system.img"
-          test -f "$ANDROID_AVD_HOME/arm64-test.avd/config.ini"
-          cp "$ANDROID_AVD_HOME/arm64-test.avd/config.ini" "$RUNNER_TEMP/diagnostics/avd-config.ini"
-          /usr/bin/adb start-server
-          emulator="$ANDROID_HOME/emulator/emulator"
-          "$emulator" \
-            -avd arm64-test \
-            -port 5554 \
-            -accel off \
-            -no-window \
-            -no-audio \
-            -no-boot-anim \
-            -no-snapshot \
-            -gpu swiftshader_indirect \
-            -memory 3072 \
-            -cores 2 \
-            </dev/null > "$RUNNER_TEMP/diagnostics/emulator.log" 2>&1 &
-          pid=$!
-          echo "$pid" > "$RUNNER_TEMP/emulator.pid"
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk \
+            | tee "$RUNNER_TEMP/diagnostics/apk.log"
 
-          deadline=$((SECONDS + 1650))
-          while (( SECONDS < deadline )); do
-            if ! kill -0 "$pid" 2>/dev/null; then
-              echo "::error::Emulator exited before Android booted"
-              tail -n 150 "$RUNNER_TEMP/diagnostics/emulator.log"
-              exit 1
-            fi
-            boot="$(timeout 15 /usr/bin/adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-            if [ "$boot" = 1 ]; then
-              echo "Android boot completed"
-              exit 0
-            fi
-            echo "Waiting for Android ($SECONDS seconds)"
-            sleep 15
-          done
-          echo "::error::Android boot did not complete within the timeout"
-          exit 1
+      - name: Save Gradle cache
+        if: steps.apk.outputs.cache-hit != 'true' && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/lab-gradle-dist
+            ~/lab-gradle/caches/modules-2
+            ~/lab-gradle/caches/transforms-*
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
 
-      - name: Validate Android environment
+      - name: Save test APK
+        if: steps.apk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/outputs/apk/debug/app-debug.apk
+          key: ${{ steps.apk.outputs.cache-primary-key }}
+
+      - name: Verify published Lumina bootstrap
+        id: bootstrap
         run: |
-          {
-            /usr/bin/adb devices -l
-            /usr/bin/adb shell uname -a
-            /usr/bin/adb shell getprop ro.product.cpu.abi
-            /usr/bin/adb shell getprop ro.product.cpu.abilist
-            /usr/bin/adb shell getprop ro.build.version.release
-            /usr/bin/adb shell getprop ro.build.version.sdk
-            /usr/bin/adb shell getenforce
-          } | tee "$RUNNER_TEMP/diagnostics/android.log"
-          abi="$(/usr/bin/adb shell getprop ro.product.cpu.abi | tr -d '\r')"
-          test "$abi" = arm64-v8a
-          echo "ARM64 Android boot and ABI validation passed" >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/verify-bootstrap.sh
 
-      - name: Collect emulator diagnostics
+      - name: Create fresh ARM64 AVD
+        run: |
+          printf 'no\n' | avdmanager create avd --name lumina-arm64 --package "$SYSTEM_IMAGE" --force
+          config="$ANDROID_AVD_HOME/lumina-arm64.avd/config.ini"
+          sed -i '/^hw.lcd.width=/d; /^hw.lcd.height=/d; /^hw.lcd.density=/d; /^disk.dataPartition.size=/d' "$config"
+          printf 'hw.lcd.width=480\nhw.lcd.height=800\nhw.lcd.density=160\ndisk.dataPartition.size=8G\n' >> "$config"
+          cp "$config" "$RUNNER_TEMP/diagnostics/avd-config.ini"
+
+      - name: Boot Android ARM64 using software emulation
+        timeout-minutes: 45
+        run: bash scripts/boot-android.sh
+
+      - name: Run Lumina integration tests
+        timeout-minutes: 55
+        env:
+          BOOTSTRAP_SHA256: ${{ steps.bootstrap.outputs.sha256 }}
+        run: |
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb shell am instrument -w -r \
+            -e bootstrapSha256 "$BOOTSTRAP_SHA256" \
+            org.lumina.lab/.SmokeInstrumentation \
+            | tee "$RUNNER_TEMP/diagnostics/instrumentation.log"
+          grep -Fx 'INSTRUMENTATION_RESULT: result=PASS' "$RUNNER_TEMP/diagnostics/instrumentation.log"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/diagnostics/instrumentation.log"
+
+      - name: Collect logs and stop emulator
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/diagnostics"
           if [ -f "$RUNNER_TEMP/diagnostics/emulator.log" ]; then
-            tail -n 200 "$RUNNER_TEMP/diagnostics/emulator.log"
-          fi
-          if [ -x /usr/bin/adb ] && [ -f "$RUNNER_TEMP/emulator.pid" ]; then
-            timeout 30 /usr/bin/adb logcat -d -v threadtime \
-              > "$RUNNER_TEMP/diagnostics/logcat.log" 2>&1 || true
-            timeout 15 /usr/bin/adb emu kill || true
+            tail -n 150 "$RUNNER_TEMP/diagnostics/emulator.log"
           fi
           if [ -f "$RUNNER_TEMP/emulator.pid" ]; then
-            kill "$(cat "$RUNNER_TEMP/emulator.pid")" || true
+            timeout 30 adb exec-out run-as org.lumina.lab cat files/smoke.log \
+              > "$RUNNER_TEMP/diagnostics/lumina-smoke.log" 2>&1 || true
+            timeout 30 adb logcat -d -v threadtime \
+              > "$RUNNER_TEMP/diagnostics/logcat.log" 2>&1 || true
+            timeout 20 adb emu kill || true
+            kill "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null || true
+          fi
+          if [ -f "$RUNNER_TEMP/diagnostics/lumina-smoke.log" ]; then
+            cat "$RUNNER_TEMP/diagnostics/lumina-smoke.log"
           fi
 
-      - name: Upload diagnostic logs
+      - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-arm64-tcg-logs
+          name: lumina-android-arm64-logs
           path: ${{ runner.temp }}/diagnostics/
           if-no-files-found: warn

@@ -1,0 +1,25 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.lumina.lab'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'org.lumina.lab'
+        minSdk 28
+        targetSdk 28
+        versionCode 1
+        versionName '1.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.github.luben:zstd-jni:1.5.7-10@aar'
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+}
