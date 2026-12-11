@@ -55,6 +55,14 @@ jobs:
           echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64" >> "$GITHUB_ENV"
           /usr/bin/adb version
 
+      - name: Configure native platform tools
+        run: |
+          mkdir -p "$ANDROID_HOME/platform-tools"
+          ln -sfn /usr/bin/adb "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          "$ANDROID_HOME/platform-tools/adb" version
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
       - name: Download Android SDK command-line tools
         run: |
           mkdir -p "$ANDROID_HOME/cmdline-tools"
@@ -128,6 +136,10 @@ jobs:
       - name: Boot Android without KVM
         timeout-minutes: 30
         run: |
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -f "$ANDROID_HOME/system-images/android-35/default/arm64-v8a/system.img"
+          test -f "$ANDROID_AVD_HOME/arm64-test.avd/config.ini"
+          cp "$ANDROID_AVD_HOME/arm64-test.avd/config.ini" "$RUNNER_TEMP/diagnostics/avd-config.ini"
           /usr/bin/adb start-server
           emulator="$ANDROID_HOME/emulator/emulator"
           "$emulator" \
