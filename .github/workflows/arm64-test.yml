@@ -15,7 +15,7 @@ concurrency:
 env:
   SDK_TOOLS_VERSION: "15859902"
   SDK_TOOLS_SHA256: "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
-  SYSTEM_IMAGE: "system-images;android-35;default;arm64-v8a"
+  SYSTEM_IMAGE: "system-images;android-34;default;arm64-v8a"
 
 jobs:
   build:
@@ -331,8 +331,8 @@ jobs:
         id: image
         uses: actions/cache/restore@v4
         with:
-          path: ~/lab-sdk/system-images/android-35/default/arm64-v8a
-          key: android-image-arm64-v1-${{ steps.image-index.outputs.digest }}
+          path: ~/lab-sdk/system-images/android-34/default/arm64-v8a
+          key: android-image-api34-arm64-v1-${{ steps.image-index.outputs.digest }}
 
       - name: Install ARM64 system image
         run: |
@@ -342,13 +342,16 @@ jobs:
           if [ "${{ steps.image.outputs.cache-hit }}" != true ]; then
             sdkmanager --sdk_root="$ANDROID_HOME" --install "$SYSTEM_IMAGE"
           fi
-          test -f "$ANDROID_HOME/system-images/android-35/default/arm64-v8a/system.img"
+          image="$ANDROID_HOME/system-images/android-34/default/arm64-v8a"
+          test -s "$image/system.img"
+          test -s "$image/kernel-ranchu"
+          cp "$image/source.properties" "$RUNNER_TEMP/diagnostics/image-source.properties"
 
       - name: Save ARM64 system image
         if: steps.image.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ~/lab-sdk/system-images/android-35/default/arm64-v8a
+          path: ~/lab-sdk/system-images/android-34/default/arm64-v8a
           key: ${{ steps.image.outputs.cache-primary-key }}
 
       - name: Verify published Lumina bootstrap
